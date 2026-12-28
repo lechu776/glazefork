@@ -113,19 +113,14 @@ fn parse_command(
 
   // If the command starts with double quotes, then the program name/path
   // is wrapped in double quotes (e.g. `"C:\path\to\app.exe" --flag`).
-  if expanded_command.starts_with('"') {
-    // Find the closing double quote.
-    let (closing_index, _) =
-      expanded_command.match_indices('"').nth(2).ok_or_else(|| {
-        anyhow::anyhow!(
-          "Shell exec failed for '{command}': command doesn't have an ending `\"`."
-        )
-      })?;
+  if let Some(after_open_quote) = expanded_command.strip_prefix('"') {
+    let (program, rest) = after_open_quote.split_once('"').ok_or_else(|| {
+      anyhow::anyhow!(
+        "Shell exec failed for '{command}': command doesn't have an ending `\"`."
+      )
+    })?;
 
-    return Ok((
-      expanded_command[1..closing_index].to_string(),
-      expanded_command[closing_index + 1..].trim().to_string(),
-    ));
+    return Ok((program.to_string(), rest.trim().to_string()));
   }
 
   // The first part is the program name if it doesn't contain a slash or
@@ -154,4 +149,59 @@ fn parse_command(
   anyhow::bail!(
     "Shell exec failed for '{command}': program path is not valid."
   )
+}
+
+#[cfg(test)]
+mod tests {
+  use tokio::sync::mpsc;
+  use wm_platform::Dispatcher;
+
+  use super::parse_command;
+  use crate::wm_state::WmState;
+
+  fn parse(command: &str) -> anyhow::Result<(String, String)> {
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+    let state = WmState::new(Dispatcher::mock(), event_tx, exit_tx);
+    parse_command(command, &state)
+  }
+
+  #[test]
+  fn parses_quoted_program_path_without_args() {
+    let (prog, args) = parse(r#""C:\Program Files\App\app.exe""#).unwrap();
+    assert_eq!(prog, r"C:\Program Files\App\app.exe");
+    assert_eq!(args, "");
+  }
+
+  #[test]
+  fn parses_quoted_program_path_with_args() {
+    let (prog, args) =
+      parse(r#""C:\Program Files\App\app.exe" --flag"#).unwrap();
+    assert_eq!(prog, r"C:\Program Files\App\app.exe");
+    assert_eq!(args, "--flag");
+  }
+
+  #[test]
+  fn parses_quoted_program_path_with_quoted_args() {
+    let (prog, args) =
+      parse(r#""C:\Program Files\App\app.exe" --title "hello world""#)
+        .unwrap();
+    assert_eq!(prog, r"C:\Program Files\App\app.exe");
+    assert_eq!(args, r#"--title "hello world""#);
+  }
+
+  #[test]
+  fn rejects_quoted_program_path_missing_closing_quote() {
+    let err = parse(r#""C:\Program Files\App\app.exe --flag"#)
+      .unwrap_err()
+      .to_string();
+    assert!(err.contains("ending `\"`"), "unexpected error: {err}");
+  }
+
+  #[test]
+  fn parses_unquoted_program_name_with_args() {
+    let (prog, args) = parse("code .").unwrap();
+    assert_eq!(prog, "code");
+    assert_eq!(args, ".");
+  }
 }
